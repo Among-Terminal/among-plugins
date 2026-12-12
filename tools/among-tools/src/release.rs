@@ -207,7 +207,12 @@ pub(crate) fn repack_version(before: &Plugin, baseline: Option<&str>) -> Result<
     {
         return Ok(None);
     }
-    bump(&before.version, Level::Patch).map(Some)
+    // Repackaging changes the archive, never the plugin's release status.
+    Version::parse(&before.version)?;
+    let (core, suffix) = before
+        .version
+        .split_at(before.version.find('-').unwrap_or(before.version.len()));
+    Ok(Some(format!("{}{suffix}", bump(core, Level::Patch)?)))
 }
 
 pub(crate) fn plan(
@@ -2696,6 +2701,30 @@ mod tests {
             .is_err());
         }
         assert!(unchanged_in_builds(&previous, &[build_of(&[("clock", "0.3.1", "a")])]).is_err());
+    }
+
+    #[test]
+    fn repackaging_preserves_a_plugins_own_prerelease_suffix() {
+        let tag = Some("v1.0.0-rc.1");
+        let previous = from_catalogue(&catalogue_of(&[
+            ("clock", "1.0.0-rc.1", "a"),
+            ("pwd", "0.2.0", "b"),
+        ]))
+        .unwrap();
+        for (version, write) in [("1.0.0-rc.1", true), ("1.0.1-rc.1", false)] {
+            let current = from_builds(&[build_of(&[
+                ("clock", version, "a"),
+                ("pwd", "0.2.1", "new"),
+            ])])
+            .unwrap();
+            let planned = plan(&previous, &current, &[], tag, Some(2)).unwrap();
+            assert_eq!(planned.bumps[0].to, "1.0.1-rc.1");
+            assert_eq!(planned.bumps[0].write, write);
+            assert_eq!(unchanged_ids(&previous, &current, tag).is_err(), write);
+        }
+        let mut clock = previous["clock"].clone();
+        clock.version = format!("1.0.{}-alpha-test.2", u64::MAX);
+        assert!(repack_version(&clock, tag).is_err());
     }
 
     #[test]

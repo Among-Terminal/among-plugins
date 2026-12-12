@@ -47,7 +47,9 @@ change requires another candidate, the planner raises the patch version of
 each unchanged plugin whose files belong to the previous candidate. The new
 candidate ships those archives itself. For example, if RC1 shipped Clock
 0.3.0 and RC2 changes only System status, RC2 ships Clock 0.3.1 too. A
-reference to a stable archive stays intact. Repackaging alone cannot start
+reference to a stable archive stays intact. If a plugin already has its own
+prerelease suffix, repackaging preserves it (`1.0.0-rc.1` becomes
+`1.0.1-rc.1`). Repackaging alone cannot start
 a release. The stable release still uses the tested candidate's exact bytes.
 
 ### Checking versions against the previous release
@@ -231,7 +233,8 @@ only in the tag.
 Which release is "the previous release" depends on the tag being prepared:
 
 - a candidate (`-rc.N`, a hyphen in the tag) is compared with the newest published release of
-  any kind, so that `-rc.2` can ship what changed since `-rc.1` and carry the rest over;
+  any kind. The next candidate carries only stable references and repackages
+  any unchanged files owned by the earlier candidate;
 - a stable tag (no hyphen) is compared with the last stable release. Candidates are never its
   predecessor: a candidate is the stable release in advance, and compared with it nothing would
   have changed.
