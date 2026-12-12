@@ -28,7 +28,7 @@ const USAGE: &str = "Usage: among-tools plugin-packages <source-root> <native-bi
        among-tools verify-release stable|prerelease resume|draft|published <release.json> <inventory.json> <binding> [<latest.json>]
        among-tools resolve-tag <repository-id> <tag>
        among-tools previous-catalogue <owner/name> <new-output> [--stable-only]
-       among-tools changed-plugins [--pending] <previous-catalogue.json> <build.json>...
+       among-tools changed-plugins [--pending | --previous-tag <tag>] <previous-catalogue.json> <build.json>...
        among-tools previous-release <owner/name> <exclude-tag>|- <new-directory>
        among-tools plugin-release-plan <repo-root> <owner/name> [--rc N] <build.json>...
        among-tools plugin-release-pr <repo-root> <owner/name> [--rc N] [--dry-run] <build.json>...
@@ -232,11 +232,17 @@ fn run() -> Result<()> {
             if command == "changed-plugins" && flag == "--pending" && !builds.is_empty() =>
         {
             let builds: Vec<_> = builds.iter().map(Path::new).collect();
-            changed::run(Path::new(previous), &builds, true)
+            changed::run(Path::new(previous), &builds, true, None)
+        }
+        [command, flag, tag, previous, builds @ ..]
+            if command == "changed-plugins" && flag == "--previous-tag" && !builds.is_empty() =>
+        {
+            let builds = builds.iter().map(Path::new).collect::<Vec<_>>();
+            changed::run(Path::new(previous), &builds, false, Some(tag))
         }
         [command, previous, builds @ ..] if command == "changed-plugins" && !builds.is_empty() => {
             let builds: Vec<_> = builds.iter().map(Path::new).collect();
-            changed::run(Path::new(previous), &builds, false)
+            changed::run(Path::new(previous), &builds, false, None)
         }
         [command, repository, exclude, directory] if command == "previous-release" => {
             release::write_previous_release(

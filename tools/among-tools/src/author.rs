@@ -1967,7 +1967,7 @@ mod build_tests {
         catalogue_with(&amd64, &arm64, 7, "v1.0.0", REVISION, &output, accept).unwrap();
         let previous = release::Previous {
             catalogue: changed::read_json(&output.join("assets").join(CATALOGUE)).unwrap(),
-            release: json!({"id": 41, "tag_name": "v1.0.0", "draft": false, "immutable": true}),
+            release: json!({"id": 41, "tag_name": "v1.0.0", "draft": false, "immutable": true, "prerelease": false}),
         };
         let next = vec![
             ("alpha", manifest("alpha", "first")),
@@ -2062,7 +2062,7 @@ mod build_tests {
         catalogue_with(&amd64, &arm64, 7, "v1.0.0", REVISION, &output, accept).unwrap();
         let previous = release::Previous {
             catalogue: changed::read_json(&output.join("assets").join(CATALOGUE)).unwrap(),
-            release: json!({"id": 41, "tag_name": "v1.0.0", "draft": false, "immutable": true}),
+            release: json!({"id": 41, "tag_name": "v1.0.0", "draft": false, "immutable": true, "prerelease": false}),
         };
         let try_snapshot = |name: &str, next: Vec<(&str, Vec<u8>)>| {
             let root = Scratch::new(name);

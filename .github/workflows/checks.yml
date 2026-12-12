@@ -95,7 +95,7 @@ jobs:
           case "$title" in 'chore(release): '*) label="${title#chore(release): }"; label="${label%% *}" ;; esac
           baseline=()
           if [ -n "$label" ] && [ "${label#*-}" = "$label" ]; then baseline=(--stable-only); fi
-          "$tool" previous-catalogue "$GITHUB_REPOSITORY" "$RUNNER_TEMP/previous-catalogue.json" "${baseline[@]}"
+          previous=$("$tool" previous-catalogue "$GITHUB_REPOSITORY" "$RUNNER_TEMP/previous-catalogue.json" "${baseline[@]}")
           # An ordinary change leaves the versions to the release pull request
           # and is checked as pending: changed content at the previous version
           # passes. The release itself is checked strictly, so every changed
@@ -107,6 +107,7 @@ jobs:
           case "${GITHUB_HEAD_REF:-}" in release/*) mode=() ;; esac
           case "$PULL_REQUEST_TITLE" in 'chore(release): '*) mode=() ;; esac
           case "$COMMIT_MESSAGE" in 'chore(release): '*) mode=() ;; esac
+          if [ "${#mode[@]}" -eq 0 ] && [ -n "$previous" ]; then mode=(--previous-tag "$previous"); fi
           "$tool" changed-plugins "${mode[@]}" "$RUNNER_TEMP/previous-catalogue.json" "$build"
       - name: The changed-plugin check separates same content from changed content
         run: |
@@ -390,9 +391,9 @@ jobs:
             grep -F "$reason" refusal.txt || { cat refusal.txt; exit 1; }
           }
           approved=$(sha256sum release/assets/SHA256SUMS | cut -d' ' -f1)
-          (cd release/assets && sha256sum *) > before-prepared.txt
+          (cd release/assets && sha256sum -- *) > before-prepared.txt
           "$tool" prepared-inventory release 7 "$revision" v1.0.1 "$approved" publication-inventory.json
-          (cd release/assets && sha256sum *) > after-prepared.txt
+          (cd release/assets && sha256sum -- *) > after-prepared.txt
           cmp before-prepared.txt after-prepared.txt
           jq -e --arg revision "$revision" --arg digest "$approved" \
             '.tag == "v1.0.1" and .revision == $revision and .inventory_sha256 == $digest' publication-inventory.json
@@ -418,7 +419,7 @@ jobs:
           # The same plugins against the release just made: nothing changed, so
           # there is nothing to release. (Carrying some plugins over while
           # shipping others is covered by the tool's own tests.)
-          echo '{"id": 41, "tag_name": "v1.0.0", "draft": false, "immutable": true}' > previous-release.json
+          echo '{"id": 41, "tag_name": "v1.0.0", "draft": false, "immutable": true, "prerelease": false}' > previous-release.json
           refuse 'no plugin changed since the previous release' \
             "$tool" author-catalogue amd64 arm64 7 v1.0.1 "$revision" nothing-new \
             --previous release/assets/among-plugins.json previous-release.json
