@@ -44,7 +44,8 @@ files (see [Carrying unchanged plugins over](#carrying-unchanged-plugins-over)).
 
 The application rejects stable catalogues that reference prereleases. When a
 change requires another candidate, the planner raises the patch version of
-each unchanged plugin whose files belong to the previous candidate. The new
+each unchanged plugin whose files belong to the previous prerelease,
+including beta versions. Only a release candidate can be promoted. The new
 candidate ships those archives itself. For example, if RC1 shipped Clock
 0.3.0 and RC2 changes only System status, RC2 ships Clock 0.3.1 too. A
 reference to a stable archive stays intact. If a plugin already has its own
@@ -234,7 +235,7 @@ Which release is "the previous release" depends on the tag being prepared:
 
 - a candidate (`-rc.N`, a hyphen in the tag) is compared with the newest published release of
   any kind. The next candidate carries only stable references and repackages
-  any unchanged files owned by the earlier candidate;
+  any unchanged files owned by the earlier prerelease;
 - a stable tag (no hyphen) is compared with the last stable release. Candidates are never its
   predecessor: a candidate is the stable release in advance, and compared with it nothing would
   have changed.
