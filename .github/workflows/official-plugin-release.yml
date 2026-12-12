@@ -40,7 +40,7 @@ concurrency:
 jobs:
   prepare:
     if: ${{ !inputs.publish }}
-    uses: Among-Terminal/among-plugins/.github/workflows/plugin-release.yml@dcf22edc2ccd8b96c3274ebf3b8f38a9a045a50d
+    uses: Among-Terminal/among-plugins/.github/workflows/plugin-release.yml@9e18eb80a7876807b111a91c2f325e4586e879ec
     with:
       publish: false
 
@@ -75,7 +75,7 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: Among-Terminal/among-plugins/.github/workflows/plugin-release.yml@dcf22edc2ccd8b96c3274ebf3b8f38a9a045a50d
+    uses: Among-Terminal/among-plugins/.github/workflows/plugin-release.yml@9e18eb80a7876807b111a91c2f325e4586e879ec
     with:
       publish: true
       candidate-tag: ${{ inputs.candidate-tag }}
