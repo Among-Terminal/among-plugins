@@ -14,7 +14,7 @@ format for artifact inspection; that catalogue is not an ordinary 0.2.x install 
 ## Independent versions and snapshot releases
 
 Every plugin has its own semantic version in `plugins/<id>/among-plugin.json`. Raise it
-only when that plugin changes, and leave it alone when it does not. A plugin changes
+when that plugin changes or needs a new archive to replace a candidate-only package. A plugin changes
 when its packaged content changes: the executable, the manifest apart from `version`,
 or the attribution and dependency files in the package. Code in the shared `src/`
 modules goes into every executable, so a change there changes every plugin that links
@@ -26,21 +26,29 @@ A release is a snapshot of the whole repository:
 - one immutable GitHub release with one `v*` tag;
 - one `among-plugins.json` (schema 2) among its assets, listing exactly one version of
   every plugin;
-- plugins that did not change keep their version, plugins that did carry their raised
-  version.
+- plugins with reusable stable archives keep their version. Each new archive
+  has its own version.
 
 The tag is only a label of the snapshot, not a plugin version. There are no per-plugin
 tags such as `clock/v1.2.3`: the application reads the repository's latest release, whose
 catalogue describes only that release, and the release workflows accept only tags of the
 form `v[A-Za-z0-9._-]`.
 
-An unchanged plugin is not rebuilt or shipped again. Rebuilding it for a new tag would give
+An unchanged plugin from a stable release keeps its archive. Rebuilding it for a new tag would give
 the same content but not the same archive (the package records the source commit in
 `SOURCE.json`, and the catalogue names the tag's commit as the version's `revision`), and
 the application treats the same version with another package digest or another revision
 as a publisher inconsistency. Instead, the new catalogue carries the plugin's previous
 entry over verbatim, with a `release` reference to the immutable release that holds its
 files (see [Carrying unchanged plugins over](#carrying-unchanged-plugins-over)).
+
+The application rejects stable catalogues that reference prereleases. When a
+change requires another candidate, the planner raises the patch version of
+each unchanged plugin whose files belong to the previous candidate. The new
+candidate ships those archives itself. For example, if RC1 shipped Clock
+0.3.0 and RC2 changes only System status, RC2 ships Clock 0.3.1 too. A
+reference to a stable archive stays intact. Repackaging alone cannot start
+a release. The stable release still uses the tested candidate's exact bytes.
 
 ### Checking versions against the previous release
 
@@ -51,7 +59,7 @@ packages with; the output of the official `plugin-packages` has other members an
 differ from every release catalogue. The check fails when:
 
 - a plugin's packaged content changed but its version did not;
-- a plugin's version rose but its packaged content did not;
+- a plugin's version rose without a content change outside the candidate exception above;
 - a plugin's version is lower than before, or is not a semantic version without build
   metadata.
 
@@ -74,7 +82,9 @@ executable without a version raise fails, and that a version raise over unchange
 fails with the reason `packaged content is unchanged`.
 
 There are two modes. The default is strict: changed content must come with a raised
-version. An ordinary pull request does not raise versions (they are raised together, once,
+version. For a release, CI passes the tag printed by `previous-catalogue` as
+`--previous-tag` so the checker can recognise the exact patch increment for
+candidate-only archives. An ordinary pull request does not raise versions (they are raised together, once,
 for every plugin that changed, in a release change), so `checks.yml` runs `--pending` for it:
 changed content at the previous version passes, while a raise without a change or a lower
 version still fails. The run is strict for a release change, which `checks.yml` recognises
@@ -142,7 +152,7 @@ workflow creates anything it checks, with `snapshot-verify`:
   order do not count and any other key or value does);
 - the build records are those of this very commit, built by the checks run that just passed;
 - the strict version check passes against the previous release as it is now: every changed
-  plugin carries a raised version, no version rose without a change;
+  plugin carries a raised version, only candidate repackaging can raise a version without a change;
 - each raised version equals the bump the commits since the previous release call for (the
   plan computes it again from the old version and the commits, and refuses any other), and the
   label in the title is the next label computed from them.
@@ -161,11 +171,11 @@ request is then rebuilt on the new state.
 
 ### Carrying unchanged plugins over
 
-A plugin that did not change is not rebuilt or shipped again; see above for why. In a run
+Only stable archives are reusable. In a run
 for a release tag the release workflow fetches the previous release with `previous-release`
 (a catalogue and a record of the release) and passes it to `author-catalogue --previous`:
 
-- a plugin whose version and packaged content equal the previous release's is left out of
+- a plugin whose version and packaged content equal the previous stable archive's is left out of
   the assets, and its catalogue entry is the previous entry, verbatim, with
   `"release": {"id": <numeric release id>, "tag": "<tag>"}` naming the immutable release that
   holds its files; an entry that already carries a reference keeps it;
@@ -177,7 +187,7 @@ for a release tag the release workflow fetches the previous release with `previo
   is also shipped, and refuses a release that ships no plugin of its own;
 - `verify-references` then checks that every carried entry equals the previous catalogue's
   entry apart from the reference, that the reference is the previous entry's own or the
-  previous release, and that every referenced release is published and immutable. The
+  previous release, and that every referenced release is published, immutable and explicitly stable. The
   publish job runs it again against the previous release as it is at publication time, so
   a prepared candidate whose predecessor changed is refused.
 

@@ -36,6 +36,7 @@ struct Member {
 #[derive(Clone, Debug)]
 pub(crate) struct Plugin {
     pub(crate) version: String,
+    pub(crate) carried: bool,
     // The manifest without its `version`.
     manifest: Value,
     // Content members per architecture, build records removed.
@@ -81,6 +82,7 @@ fn plugin_of(manifest: &Value, architecture: &str, artifact: &Value) -> Result<P
         .ok_or("manifest has no version")?;
     Ok(Plugin {
         version,
+        carried: false,
         manifest,
         members: BTreeMap::from([(architecture.to_owned(), content_members(artifact)?)]),
     })
@@ -126,7 +128,8 @@ pub(crate) fn from_catalogue(catalogue: &Value) -> Result<BTreeMap<String, Plugi
                 }
             }
         }
-        let plugin = plugin.ok_or_else(|| format!("{id}: version has no artifacts"))?;
+        let mut plugin = plugin.ok_or_else(|| format!("{id}: version has no artifacts"))?;
+        plugin.carried = crate::release::reference(version)?.is_some();
         if plugins.insert(id.to_owned(), plugin).is_some() {
             return Err(format!("{id}: plugin listed twice").into());
         }
@@ -291,11 +294,12 @@ pub struct Report {
 
 // With `pending`, changed content at an unchanged version passes: that is the
 // state of every ordinary pull request, because the version is raised once, by
-// the release pull request. Everything else is refused in both modes.
+// the release pull request. Only a release can repackage a candidate's own files.
 fn compare(
     previous: &BTreeMap<String, Plugin>,
     current: &BTreeMap<String, Plugin>,
     pending: bool,
+    baseline: Option<&str>,
 ) -> Report {
     let mut report = Report {
         lines: Vec::new(),
@@ -363,6 +367,13 @@ fn compare(
                     now.version
                 ),
             ),
+            (Ordering::Greater, true)
+                if !pending
+                    && crate::release::repack_version(before, baseline)
+                        .is_ok_and(|version| version.as_ref() == Some(&now.version)) =>
+            {
+                (true, format!("repackaged candidate at {}", now.version))
+            }
             (Ordering::Greater, true) => (
                 false,
                 format!(
@@ -390,11 +401,22 @@ fn compare(
     report
 }
 
-pub fn check(catalogue: &Value, builds: &[Value], pending: bool) -> Result<Report> {
+#[cfg(test)]
+fn check(catalogue: &Value, builds: &[Value], pending: bool) -> Result<Report> {
+    check_baseline(catalogue, builds, pending, None)
+}
+
+pub(crate) fn check_baseline(
+    catalogue: &Value,
+    builds: &[Value],
+    pending: bool,
+    baseline: Option<&str>,
+) -> Result<Report> {
     Ok(compare(
         &from_catalogue(catalogue)?,
         &from_builds(builds)?,
         pending,
+        baseline,
     ))
 }
 
@@ -406,13 +428,13 @@ pub(crate) fn read_json(path: &Path) -> Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub fn run(previous: &Path, builds: &[&Path], pending: bool) -> Result<()> {
+pub fn run(previous: &Path, builds: &[&Path], pending: bool, baseline: Option<&str>) -> Result<()> {
     let catalogue = read_json(previous)?;
     let builds = builds
         .iter()
         .map(|path| read_json(path))
         .collect::<Result<Vec<_>>>()?;
-    let report = check(&catalogue, &builds, pending)?;
+    let report = check_baseline(&catalogue, &builds, pending, baseline)?;
     for line in &report.lines {
         println!("{line}");
     }

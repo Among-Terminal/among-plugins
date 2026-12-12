@@ -6,9 +6,8 @@
 // shared modules, so the decision is made from the packaged content and from the
 // Conventional Commit titles since the previous release instead.
 //
-// Plugins that did not change are never rebuilt or shipped again: the new
-// catalogue carries their previous entry over verbatim and points at the
-// immutable release that holds their files.
+// Stable archives can be carried forward. Files owned by a candidate need a
+// fresh version because a stable catalogue cannot reference a prerelease.
 
 use crate::changed::{
     self, differences, fetch_previous, from_builds, from_catalogue, read_json, valid_repository,
@@ -127,7 +126,10 @@ fn bump(version: &str, level: Level) -> Result<String> {
     Ok(match level {
         Level::Major => format!("{}.0.0", major + 1),
         Level::Minor => format!("{major}.{}.0", minor + 1),
-        Level::Patch => format!("{major}.{minor}.{}", patch + 1),
+        Level::Patch => format!(
+            "{major}.{minor}.{}",
+            patch.checked_add(1).ok_or("patch version overflow")?
+        ),
     })
 }
 
@@ -197,6 +199,17 @@ impl Plan {
     }
 }
 
+pub(crate) fn repack_version(before: &Plugin, baseline: Option<&str>) -> Result<Option<String>> {
+    if before.carried
+        || !baseline
+            .and_then(|tag| tag.split_once("-rc."))
+            .is_some_and(|(_, number)| number.parse::<u32>().is_ok_and(|n| n > 0))
+    {
+        return Ok(None);
+    }
+    bump(&before.version, Level::Patch).map(Some)
+}
+
 pub(crate) fn plan(
     previous: &BTreeMap<String, Plugin>,
     current: &BTreeMap<String, Plugin>,
@@ -206,6 +219,7 @@ pub(crate) fn plan(
 ) -> Result<Plan> {
     let ids: BTreeSet<String> = current.keys().cloned().collect();
     let (mut bumps, mut unchanged, mut new) = (Vec::new(), Vec::new(), Vec::new());
+    let mut repackaged = 0;
     for (id, now) in current {
         let Some(before) = previous.get(id) else {
             new.push(id.clone());
@@ -216,6 +230,22 @@ pub(crate) fn plan(
             Version::parse(&now.version)?,
         );
         let changed = !differences(before, now).is_empty();
+        if !changed {
+            if let Some(to) = repack_version(before, previous_label)? {
+                if now.version != before.version && now.version != to {
+                    return Err(format!("{id}: repackaging requires version {to}").into());
+                }
+                bumps.push(Bump {
+                    plugin: id.clone(),
+                    from: before.version.clone(),
+                    to,
+                    level: Level::Patch,
+                    write: now.version == before.version,
+                });
+                repackaged += 1;
+                continue;
+            }
+        }
         match (cur.cmp(&old), changed) {
             (std::cmp::Ordering::Less, _) => {
                 return Err(format!(
@@ -264,7 +294,7 @@ pub(crate) fn plan(
             }
         }
     }
-    if bumps.is_empty() && new.is_empty() {
+    if bumps.len() == repackaged && new.is_empty() {
         return Err("nothing to release: no plugin changed since the previous release".into());
     }
     let largest = bumps
@@ -922,7 +952,7 @@ fn verify_release_commit(
     let label = release_commit_label(root)?;
     only_versions_changed(root, &changed_files(root)?)?;
     require_builds_at_head(root, records)?;
-    let report = changed::check(previous_catalogue, records, false)?;
+    let report = changed::check_baseline(previous_catalogue, records, false, previous_tag)?;
     if report.failures > 0 {
         return Err(format!(
             "the strict version check fails:\n{}",
@@ -935,6 +965,9 @@ fn verify_release_commit(
         .map(|(_, number)| number.parse::<u32>())
         .transpose()?;
     let plan = plan_against(root, previous_tag, previous_catalogue, records, candidate)?;
+    if plan.bumps.iter().any(|bump| bump.write) {
+        return Err("the release commit omits a required version change".into());
+    }
     if plan.label != label {
         return Err(format!(
             "the release commit is titled {label} but the next label is {}",
@@ -982,13 +1015,24 @@ fn only_versions_changed(root: &Path, files: &[String]) -> Result<()> {
 fn unchanged_ids(
     previous: &BTreeMap<String, Plugin>,
     current: &BTreeMap<String, Plugin>,
+    baseline: Option<&str>,
 ) -> Result<BTreeSet<String>> {
     let mut found = BTreeSet::new();
+    let mut repackaged = 0;
     for (id, now) in current {
         let Some(before) = previous.get(id) else {
             continue;
         };
         let same = differences(before, now).is_empty();
+        if same {
+            if let Some(expected) = repack_version(before, baseline)? {
+                if now.version != expected {
+                    return Err(format!("{id}: repackaging requires version {expected}").into());
+                }
+                repackaged += 1;
+                continue;
+            }
+        }
         let same_version = Version::parse(&before.version)? == Version::parse(&now.version)?;
         match (same, same_version) {
             (true, true) => {
@@ -1007,6 +1051,9 @@ fn unchanged_ids(
             (false, false) => {}
         }
     }
+    if repackaged > 0 && found.len() + repackaged == current.len() {
+        return Err("no plugin changed since the previous release".into());
+    }
     Ok(found)
 }
 
@@ -1024,6 +1071,14 @@ fn check_release(release: &Value, id: u64, tag: &str) -> Result<()> {
     }
     if release["immutable"].as_bool() != Some(true) {
         return Err(format!("release {tag} is not immutable").into());
+    }
+    Ok(())
+}
+
+fn check_referenced_release(release: &Value, id: u64, tag: &str) -> Result<()> {
+    check_release(release, id, tag)?;
+    if release["prerelease"].as_bool() != Some(false) {
+        return Err(format!("referenced release {tag} must be stable").into());
     }
     Ok(())
 }
@@ -1068,6 +1123,7 @@ pub(crate) fn carry_over(
 ) -> Result<Value> {
     let (id, tag) = check_previous(previous)?;
     let tag = tag.as_str();
+    let record = &previous.release;
     let previous = &previous.catalogue;
     let mut result = fresh.clone();
     let entries = result["plugins"]
@@ -1091,6 +1147,7 @@ pub(crate) fn carry_over(
             .filter(|versions| versions.len() == 1)
             .ok_or_else(|| format!("{plugin}: the previous entry must have one version"))?;
         if reference(&versions[0])?.is_none() {
+            check_referenced_release(record, id, tag)?;
             versions[0]["release"] = json!({"id": id, "tag": tag});
         }
         *entry = old;
@@ -1347,7 +1404,11 @@ pub(crate) fn unchanged_in_builds(
     previous: &Previous,
     builds: &[Value],
 ) -> Result<BTreeSet<String>> {
-    unchanged_ids(&from_catalogue(&previous.catalogue)?, &from_builds(builds)?)
+    unchanged_ids(
+        &from_catalogue(&previous.catalogue)?,
+        &from_builds(builds)?,
+        previous.release["tag_name"].as_str(),
+    )
 }
 
 // What a catalogue that carries plugins over must satisfy against the previous
@@ -1427,7 +1488,7 @@ pub fn run_verify_catalogue_references(repository: &str, catalogue: &Path) -> Re
     valid_repository(repository)?;
     let referenced = catalogue_references(&read_json(catalogue)?)?;
     for (id, tag) in &referenced {
-        check_release(
+        check_referenced_release(
             &release_json(repository, &format!("releases/{id}"))?,
             *id,
             tag,
@@ -1461,7 +1522,7 @@ pub fn run_verify_references(
         previous_tag,
     )?;
     for (id, tag) in &referenced {
-        check_release(
+        check_referenced_release(
             &release_json(repository, &format!("releases/{id}"))?,
             *id,
             tag,
@@ -2538,7 +2599,7 @@ mod tests {
     }
 
     fn release(id: u64, tag: &str, draft: bool, immutable: bool) -> Value {
-        json!({"id": id, "tag_name": tag, "draft": draft, "immutable": immutable})
+        json!({"id": id, "tag_name": tag, "draft": draft, "immutable": immutable, "prerelease": tag.contains("-rc.")})
     }
 
     fn carry(
@@ -2552,6 +2613,99 @@ mod tests {
             release: record,
         };
         carry_over(&previous, fresh, unchanged)
+    }
+
+    #[test]
+    fn a_second_candidate_repackages_its_predecessors_own_files_and_keeps_stable_references() {
+        let tag = "v0.3.0-rc.1";
+        let mut catalogue = catalogue_of(&[
+            ("clock", "0.3.0", "a"),
+            ("pwd", "0.2.0", "b"),
+            ("status", "0.2.0", "c"),
+        ]);
+        let stable = json!({"id":7, "tag":"v0.2.0"});
+        catalogue["plugins"][2]["versions"][0]["release"] = stable.clone();
+        let previous = Previous {
+            catalogue,
+            release: release(8, tag, false, true),
+        };
+        let old = from_catalogue(&previous.catalogue).unwrap();
+        let pending = build_of(&[
+            ("clock", "0.3.0", "a"),
+            ("pwd", "0.2.0", "new"),
+            ("status", "0.2.0", "c"),
+        ]);
+        let planned = plan(
+            &old,
+            &from_builds(&[pending]).unwrap(),
+            &[],
+            Some(tag),
+            Some(2),
+        )
+        .unwrap();
+        assert_eq!(planned.label, "v0.3.0-rc.2");
+        assert_eq!(planned.unchanged, ["status"]);
+        assert_eq!(planned.bumps.len(), 2);
+        assert_eq!(planned.bumps[0].to, "0.3.1");
+        assert!(planned.bumps.iter().all(|b| b.write));
+        let packages = [
+            ("clock", "0.3.1", "a"),
+            ("pwd", "0.2.1", "new"),
+            ("status", "0.2.0", "c"),
+        ];
+        let builds = [build_of(&packages)];
+        assert_eq!(
+            changed::check_baseline(&previous.catalogue, &builds, false, Some(tag))
+                .unwrap()
+                .failures,
+            0
+        );
+        assert_eq!(
+            changed::check_baseline(&previous.catalogue, &builds, true, None)
+                .unwrap()
+                .failures,
+            1
+        );
+        let committed = plan(
+            &old,
+            &from_builds(&builds).unwrap(),
+            &[],
+            Some(tag),
+            Some(2),
+        )
+        .unwrap();
+        assert!(committed.bumps.iter().all(|b| !b.write));
+        let carried = unchanged_in_builds(&previous, &builds).unwrap();
+        assert_eq!(carried, BTreeSet::from(["status".into()]));
+        let fresh = catalogue_of(&packages);
+        let result = carry_over(&previous, &fresh, &carried).unwrap();
+        assert_eq!(result["plugins"][2]["versions"][0]["release"], stable);
+        assert_eq!(
+            catalogue_references(&result).unwrap(),
+            BTreeSet::from([(7, "v0.2.0".to_owned())])
+        );
+        assert!(carry_over(&previous, &fresh, &BTreeSet::from(["clock".into()])).is_err());
+        for version in ["0.3.0", "0.3.2"] {
+            assert!(unchanged_in_builds(
+                &previous,
+                &[build_of(&[
+                    ("clock", version, "a"),
+                    ("pwd", "0.2.1", "new")
+                ])]
+            )
+            .is_err());
+        }
+        assert!(unchanged_in_builds(&previous, &[build_of(&[("clock", "0.3.1", "a")])]).is_err());
+    }
+
+    #[test]
+    fn referenced_releases_require_explicit_stable_status() {
+        let mut record = release(7, "v0.2.0", false, true);
+        assert!(check_referenced_release(&record, 7, "v0.2.0").is_ok());
+        for state in [json!(true), json!(null), json!("false")] {
+            record["prerelease"] = state;
+            assert!(check_referenced_release(&record, 7, "v0.2.0").is_err());
+        }
     }
 
     #[test]
@@ -2648,12 +2802,12 @@ mod tests {
         ])])
         .unwrap();
         assert_eq!(
-            unchanged_ids(&previous, &current).unwrap(),
+            unchanged_ids(&previous, &current, None).unwrap(),
             BTreeSet::from(["a".to_owned()])
         );
         let stale = from_builds(&[build_of(&[("a", "0.2.0", "x2")])]).unwrap();
-        assert!(unchanged_ids(&previous, &stale).is_err());
+        assert!(unchanged_ids(&previous, &stale, None).is_err());
         let raised = from_builds(&[build_of(&[("a", "0.2.1", "x")])]).unwrap();
-        assert!(unchanged_ids(&previous, &raised).is_err());
+        assert!(unchanged_ids(&previous, &raised, None).is_err());
     }
 }
