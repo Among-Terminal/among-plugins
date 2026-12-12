@@ -200,11 +200,9 @@ impl Plan {
 }
 
 pub(crate) fn repack_version(before: &Plugin, baseline: Option<&str>) -> Result<Option<String>> {
-    if before.carried
-        || !baseline
-            .and_then(|tag| tag.split_once("-rc."))
-            .is_some_and(|(_, number)| number.parse::<u32>().is_ok_and(|n| n > 0))
-    {
+    // The newest published baseline can be a beta or another prerelease,
+    // even though only an RC can be promoted to stable.
+    if before.carried || !baseline.is_some_and(|tag| tag.contains('-')) {
         return Ok(None);
     }
     // Repackaging changes the archive, never the plugin's release status.
@@ -2604,7 +2602,7 @@ mod tests {
     }
 
     fn release(id: u64, tag: &str, draft: bool, immutable: bool) -> Value {
-        json!({"id": id, "tag_name": tag, "draft": draft, "immutable": immutable, "prerelease": tag.contains("-rc.")})
+        json!({"id": id, "tag_name": tag, "draft": draft, "immutable": immutable, "prerelease": tag.contains('-')})
     }
 
     fn carry(
@@ -2622,7 +2620,10 @@ mod tests {
 
     #[test]
     fn a_second_candidate_repackages_its_predecessors_own_files_and_keeps_stable_references() {
-        let tag = "v0.3.0-rc.1";
+        assert_repackaged("v0.3.0-rc.1", 2);
+    }
+
+    fn assert_repackaged(tag: &str, candidate: u32) {
         let mut catalogue = catalogue_of(&[
             ("clock", "0.3.0", "a"),
             ("pwd", "0.2.0", "b"),
@@ -2645,10 +2646,10 @@ mod tests {
             &from_builds(&[pending]).unwrap(),
             &[],
             Some(tag),
-            Some(2),
+            Some(candidate),
         )
         .unwrap();
-        assert_eq!(planned.label, "v0.3.0-rc.2");
+        assert_eq!(planned.label, format!("v0.3.0-rc.{candidate}"));
         assert_eq!(planned.unchanged, ["status"]);
         assert_eq!(planned.bumps.len(), 2);
         assert_eq!(planned.bumps[0].to, "0.3.1");
@@ -2676,7 +2677,7 @@ mod tests {
             &from_builds(&builds).unwrap(),
             &[],
             Some(tag),
-            Some(2),
+            Some(candidate),
         )
         .unwrap();
         assert!(committed.bumps.iter().all(|b| !b.write));
@@ -2701,6 +2702,11 @@ mod tests {
             .is_err());
         }
         assert!(unchanged_in_builds(&previous, &[build_of(&[("clock", "0.3.1", "a")])]).is_err());
+    }
+
+    #[test]
+    fn a_candidate_after_a_beta_repackages_only_the_beta_owned_archives() {
+        assert_repackaged("v0.3.0-beta.1", 1);
     }
 
     #[test]
